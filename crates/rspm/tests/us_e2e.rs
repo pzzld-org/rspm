@@ -702,6 +702,34 @@ async fn rest_errors_map_to_rspm_errors_and_post_is_never_retried() {
         .count();
     assert_eq!(posts, 1, "POST must never be retried");
 
+    // A redirect is independent of the retry policy. Check the target for any
+    // method, including the GET that some redirects substitute for a POST.
+    for status in [307, 308, 301, 302, 303] {
+        let (base, log) = serve_http(move |request| match request.path() {
+            "/unexpected" => Reply::text(400, "redirect followed"),
+            _ => Reply::text(status, "ambiguous").with_header("Location", "/unexpected"),
+        })
+        .await;
+        let us = UsClient::authenticated(signer()).with_bases(base.clone(), base);
+        for path in ["/v1/orders", "/v1/order/preview", "/v1/order/id/cancel"] {
+            let before = requests(&log).len();
+            let error = match path {
+                "/v1/orders" => us.create_order(&example).await.expect_err("create"),
+                "/v1/order/preview" => us.preview_order(&example).await.expect_err("preview"),
+                _ => us
+                    .cancel_order("id", MARKET_SLUG)
+                    .await
+                    .expect_err("cancel"),
+            };
+            let recorded = requests(&log);
+            let sent = &recorded[before..];
+            assert_eq!(sent.len(), 1, "{status} at {path} caused a second request");
+            assert_eq!(sent[0].method, "POST");
+            assert_eq!(sent[0].path(), path);
+            assert!(matches!(error, Error::Http { status: actual, .. } if actual == status));
+        }
+    }
+
     // Without a signer, authenticated calls fail before any request is sent.
     let before = requests(&log).len();
     let anonymous = UsClient::public().with_bases(base.clone(), base);

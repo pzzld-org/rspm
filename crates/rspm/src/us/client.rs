@@ -28,8 +28,8 @@ const GLOBAL_RATE_LIMIT: &str = "Global Rate Limit Exceeded";
 /// Client for the Polymarket US Retail API.
 ///
 /// Gateway reads need no credentials. Account, order and portfolio calls are
-/// signed per request. No request is retried: a POST may have reached the
-/// venue, and the API has no idempotency key.
+/// signed per request. A POST may have reached the venue and the API has no
+/// idempotency key. Never retry or follow redirects, even to the same host.
 #[derive(Clone, Debug)]
 pub struct UsClient {
     http: reqwest::Client,
@@ -53,6 +53,7 @@ impl UsClient {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest client with the US request policy");
         Self {

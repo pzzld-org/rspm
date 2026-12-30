@@ -7,7 +7,7 @@
 //!
 //! Polymarket US (<https://docs.polymarket.us/fees>) pays two kinds, and they never mix:
 //!
-//! - [`TakerCashback`]: a share of each taker fee charged, paid back later (weekly). The API
+//! - [`TakerCashback`]: a share of each taker fee charged, paid back later (daily). The API
 //!   program pays 70% through 2026-12-31 ([`Pmus::API_CASHBACK`]); otherwise the taker rebate
 //!   tier ([`Pmus::TAKER_CASHBACK_TIERS`]).
 //! - [`MakerRebate`]: a coefficient on the fee curve, `rate × C × p × (1 − p)`, credited at the
@@ -34,6 +34,8 @@ pub enum Payout {
     /// Paid in a weekly batch.
     #[default]
     Weekly,
+    /// Paid in a daily batch. A payout schedule is not evidence of a credit.
+    Daily,
 }
 
 /// A share of each taker fee paid back later, over a dated window `[starts, ends)` in Unix
@@ -94,8 +96,8 @@ impl<T: FeeScalar> TakerCashback<T> {
         if self.active(at) { self.share } else { T::ZERO }
     }
 
-    /// What comes back on a taker fee charged: `share × fee`, unrounded, since the venue does not
-    /// state how a payout rounds.
+    /// Unrounded estimate of `share × fee` for modeling. The US schedule rounds
+    /// rebates to cents, half to even. Book only the actual credit separately.
     ///
     /// # Errors
     ///
@@ -188,16 +190,16 @@ impl<T: FeeScalar, S: FeeSchedule> MakerRebate<T, S> {
 }
 
 impl Pmus {
-    /// The API program's cash back: 70% of every API taker fee, paid weekly, over the program's
-    /// window ([`Pmus::API_STARTS`] to [`Pmus::API_ENDS`]), straight trades only.
+    /// The API program pays back 70% of API taker fees daily during
+    /// the period from [`Pmus::API_STARTS`] until [`Pmus::API_ENDS`] on straights and combos.
     pub const API_CASHBACK: TakerCashback = TakerCashback {
         share: Decimal::from_parts(70, 0, 0, false, 2),
-        payout: Payout::Weekly,
+        payout: Payout::Daily,
         starts: Pmus::API_STARTS,
         ends: Pmus::API_ENDS,
     };
 
-    /// Share of taker fees paid back weekly by taker rebate tier 1 to 6 (qualifying taker
+    /// Share of taker fees paid back daily by taker rebate tier 1 to 6 (qualifying taker
     /// volume below $250k, to $1M, to $10M, to $25M, to $50M, above), set independently of the
     /// taker fee tier.
     pub const TAKER_CASHBACK_TIERS: [Decimal; 6] = [
@@ -228,11 +230,14 @@ mod tests {
     fn the_api_cash_back_matches_its_builder_and_its_window() {
         let built = TakerCashback::new(
             Decimal::new(70, 2),
-            Payout::Weekly,
+            Payout::Daily,
             1_795_237_260,
             1_798_779_600,
         );
         assert_eq!(built, Ok(Pmus::API_CASHBACK));
+        // The current program does not change older schedules or the fee charged.
+        let legacy = TakerCashback::new(Decimal::ONE, Payout::Weekly, 1, 2).unwrap();
+        assert_eq!(legacy.to_f64().unwrap().payout(), Payout::Weekly);
         let cash = Pmus::API_CASHBACK;
         assert!(!cash.active(1_795_237_259));
         assert!(cash.active(1_795_237_260));

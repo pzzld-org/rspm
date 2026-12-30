@@ -238,8 +238,8 @@ impl Pmus {
     /// 2026-12-31 ET.
     pub const API_ENDS: i64 = 1_798_779_600;
 
-    /// The API program's fee: every API taker fill pays Θ 0.0695 from [`Pmus::API_STARTS`] until
-    /// [`Pmus::API_ENDS`], straight trades only. The program's cash back is
+    /// Straight API taker trades use Θ 0.0695 from [`Pmus::API_STARTS`] until
+    /// [`Pmus::API_ENDS`]. Combo contracts have a separate formula. The program's cash back is
     /// [`Pmus::API_CASHBACK`].
     pub const API: PmusFees = Fees {
         taker: Decimal::from_parts(695, 0, 0, false, 4),

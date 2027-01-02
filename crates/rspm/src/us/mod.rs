@@ -2,31 +2,36 @@
     Appellation: us <module>
     Contrib: @FL03
 */
-//! Client for the Polymarket US Retail API.
+//! Unofficial client for the Polymarket US Retail API.
 //!
 //! Gateway reads (markets, books, settlement) need no credentials. Account,
 //! order and portfolio calls and both WebSockets carry an Ed25519 signature
 //! over `timestamp || METHOD || path`. This module does no automatic retry.
 //!
-//! [`UsPlane`] is the data plane: market discovery, the markets WebSocket subscriptions and the
+//! `UsPlane` is the data plane: market discovery, the markets WebSocket subscriptions and the
 //! strike reads, on the venue's window clock.
 //!
-//! Call [`UsWs::subscribe_account`] once on a private socket. Every reconnect
+//! Call `UsWs::subscribe_account` once on a private socket. Every reconnect
 //! restores the orders, explicit open-order snapshot, positions and balances
-//! subscriptions. [`UsWsEvent::is_account_activity`] and [`UsMarketData::is_terminal`]
+//! subscriptions. `UsWsEvent::is_account_activity` and `UsMarketData::is_terminal`
 //! can wake a reader with unfinished business. Keep processing executions by
 //! identity and reconcile gaps on disconnect. Confirm the actual payout through
 //! [`UsClient::settlement`] for the matching market before booking a result.
 
 mod book;
 mod client;
+#[cfg(feature = "us-ws")]
 mod market;
+#[cfg(feature = "us-ws")]
 mod plane;
 mod sign;
 mod types;
+#[cfg(feature = "us-ws")]
 mod ws;
 
-pub use self::{book::*, client::*, market::*, plane::*, sign::*, types::*, ws::*};
+pub use self::{book::*, client::*, sign::*, types::*};
+#[cfg(feature = "us-ws")]
+pub use self::{market::*, plane::*, ws::*};
 
 /// REST base for account, order and portfolio calls.
 pub const US_API_BASE: &str = "https://api.polymarket.us";

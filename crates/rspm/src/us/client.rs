@@ -2,10 +2,12 @@
     Appellation: client <module>
     Contrib: @FL03
 */
+mod retail;
+
 use super::{
     CreateOrderRequest, CreateOrderResponse, US_API_BASE, US_GATEWAY_BASE, UsActivitiesPage,
     UsActivitiesQuery, UsBalance, UsMarket, UsMarketData, UsMarketsQuery, UsOrder, UsPositionsPage,
-    UsSigner,
+    UsSigner, UsUserPosition,
 };
 use crate::{Error, Result};
 use core::time::Duration;
@@ -18,7 +20,10 @@ use serde::{
     Deserialize, Serialize,
     de::{DeserializeOwned, IgnoredAny},
 };
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use url::Url;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -155,6 +160,36 @@ impl UsClient {
         self.get(url, true).await
     }
 
+    /// Collect positions through the last page, within the caller's page budget.
+    /// Never report a partial inventory after a cursor cycle, a duplicate slug,
+    /// an explicit nonterminal page without a cursor, or an exhausted budget.
+    pub async fn all_positions(
+        &self,
+        market: Option<&str>,
+        max_pages: usize,
+    ) -> Result<BTreeMap<String, UsUserPosition>> {
+        let mut positions = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..max_pages {
+            let page = self.positions(market, cursor.as_deref()).await?;
+            for (slug, position) in page.positions {
+                if slug.trim().is_empty() || positions.insert(slug, position).is_some() {
+                    return Err(Error::invalid("invalid or duplicate position slug"));
+                }
+            }
+            let next = page.next_cursor.filter(|s| !s.trim().is_empty());
+            if page.eof == Some(true) || (page.eof.is_none() && next.is_none()) {
+                return Ok(positions);
+            }
+            let next = next
+                .filter(|s| seen.insert(s.clone()))
+                .ok_or_else(|| Error::invalid("missing or repeated position cursor"))?;
+            cursor = Some(next);
+        }
+        Err(Error::invalid("position page budget exhausted"))
+    }
+
     /// `GET /v1/portfolio/activities`. The filters go in the query, which is not signed.
     pub async fn activities(&self, q: &UsActivitiesQuery) -> Result<UsActivitiesPage> {
         let mut query: Vec<(&str, String)> = q
@@ -214,11 +249,13 @@ impl UsClient {
 
     // crate-internal plumbing for the WebSocket client
 
+    #[cfg(feature = "us-ws")]
     pub(crate) fn signer(&self) -> Option<Arc<UsSigner>> {
         self.signer.clone()
     }
 
     /// The WebSocket URL for `path`: `https` becomes `wss` and `http` becomes `ws`.
+    #[cfg(feature = "us-ws")]
     pub(crate) fn ws_url(&self, path: &str) -> Result<Url> {
         let mut url = Url::parse(&self.api_base).map_err(Error::invalid)?;
         let scheme = match url.scheme() {
@@ -279,6 +316,12 @@ impl UsClient {
 
 /// Build `base` + `segments` (percent-encoded per segment) + `query`.
 fn endpoint(base: &str, segments: &[&str], query: &[(&str, String)]) -> Result<Url> {
+    if segments
+        .iter()
+        .any(|part| part.trim().is_empty() || matches!(*part, "." | ".."))
+    {
+        return Err(Error::invalid("empty or relative endpoint segment"));
+    }
     let mut url = Url::parse(base).map_err(Error::invalid)?;
     url.path_segments_mut()
         .map_err(|()| Error::invalid("base URL cannot carry path segments"))?

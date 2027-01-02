@@ -66,7 +66,6 @@ mod tests {
         clob::{Client, Config},
         types::Address,
     };
-    use std::sync::{Arc, Mutex};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -105,50 +104,44 @@ mod tests {
     async fn assert_same_request_retry(first_failure: FirstFailure) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let endpoint = format!("http://{}", listener.local_addr().expect("address"));
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let captured = Arc::clone(&requests);
         let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            // Keep the timed-out connection open until its retry arrives. A
+            // fixed server sleep could expire first on a loaded test runner.
+            let mut stalled = None;
             for attempt in 0..2 {
                 let (mut socket, _) = listener.accept().await.expect("accept");
-                let captured = Arc::clone(&captured);
-                tokio::spawn(async move {
-                    let mut bytes = vec![0_u8; 8_192];
-                    let length = socket.read(&mut bytes).await.expect("read request");
-                    captured
-                        .lock()
-                        .expect("capture lock")
-                        .push(String::from_utf8_lossy(&bytes[..length]).into_owned());
-                    if attempt == 0 {
-                        match first_failure {
-                            FirstFailure::Status => {
-                                socket
-                                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
-                                    .await
-                                    .expect("status response");
-                            }
-                            FirstFailure::Truncated => {
-                                socket
-                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nx")
-                                    .await
-                                    .expect("truncated response");
-                            }
-                            FirstFailure::Timeout => {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
+                let mut bytes = [0_u8; 8_192];
+                let mut length = 0;
+                while !bytes[..length].ends_with(b"\r\n\r\n") {
+                    let read = socket.read(&mut bytes[length..]).await.expect("request");
+                    assert!(read > 0, "incomplete GET headers");
+                    length += read;
+                }
+                requests.push(bytes[..length].to_vec());
+                let response: &[u8] = if attempt == 1 {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                } else {
+                    match first_failure {
+                        FirstFailure::Status => {
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
                         }
-                    } else {
-                        socket
-                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                            .await
-                            .expect("success response");
+                        FirstFailure::Truncated => b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nx",
+                        FirstFailure::Timeout => {
+                            stalled = Some(socket);
+                            continue;
+                        }
                     }
-                });
+                };
+                socket.write_all(response).await.expect("response");
             }
+            drop(stalled);
+            requests
         });
 
         let transport = AuthenticatedHttpClient::try_new()
             .expect("test HTTP transport")
-            .with_request_timeout(Duration::from_millis(25));
+            .with_request_timeout(Duration::from_secs(1));
         let client = test_client(&endpoint).await;
         let body = transport
             .get(
@@ -160,8 +153,7 @@ mod tests {
             .await
             .expect("second attempt succeeds");
         assert_eq!(body, b"ok");
-        server.await.expect("server");
-        let requests = requests.lock().expect("capture lock");
+        let requests = server.await.expect("server");
         assert_eq!(requests.len(), 2);
         assert_eq!(
             requests[0], requests[1],

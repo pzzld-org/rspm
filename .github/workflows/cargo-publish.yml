@@ -14,8 +14,6 @@ on:
       CARGO_REGISTRY_TOKEN: { required: false }
   release:
     types: [published]
-  repository_dispatch:
-    types: [crates-io, cargo-publish]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -42,8 +40,8 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-          ref: ${{ inputs.release_sha || inputs.release_tag || github.event.release.tag_name || github.event.client_payload.ref || github.ref }}
-          repository: ${{ github.event.client_payload.repository || github.repository }}
+          ref: ${{ inputs.release_sha || inputs.release_tag || github.event.release.tag_name || github.ref }}
+          persist-credentials: false
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Rust

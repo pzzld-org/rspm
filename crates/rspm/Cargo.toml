@@ -1,7 +1,9 @@
 [package]
 build = "build.rs"
-description = "Custom Polymarket utilities and primitives supporting integration into the axiom pipeline"
+description.workspace = true
 name = "rspm"
+# Keep the path-backed initial-response primitive until upstream provides it.
+publish = false
 
 authors.workspace = true
 categories.workspace = true
@@ -16,7 +18,7 @@ version.workspace = true
 
 [package.metadata.docs.rs]
 all-features = false
-features = ["default"]
+features = ["default", "us"]
 rustc-args = ["--cfg", "docsrs"]
 version = "v{{version}}"
 
@@ -41,6 +43,12 @@ required-features = ["us"]
 name = "empty_fee_rate_response"
 path = "tests/empty_fee_rate_response.rs"
 required-features = ["clob", "json"]
+
+# The fake CLOB server listens on loopback, which only test-utils accepts.
+[[test]]
+name = "prepared_order_correlation"
+path = "tests/prepared_order_correlation.rs"
+required-features = ["clob", "test-utils"]
 
 [[test]]
 name = "wallet_address_contract"
@@ -130,6 +138,7 @@ full = [
   "tracing",
   "uuid",
   "watch",
+  "us",
 ]
 
 # ********* [FF] Flags *********
@@ -175,7 +184,10 @@ native = [
   "tokio?/full",
 ]
 
-us = [
+# Preserve the existing combined flag. REST consumers can omit the socket runtime.
+us = ["us-ws"]
+
+us-rest = [
   "std",
   "async",
   "json",
@@ -184,6 +196,10 @@ us = [
   "dep:chrono",
   "chrono?/alloc",
   "dep:ring",
+]
+
+us-ws = [
+  "us-rest",
   "dep:tokio-tungstenite",
   "tokio?/net",
   "tokio?/rt",

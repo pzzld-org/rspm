@@ -26,8 +26,8 @@ use tokio::{
 };
 
 /// Subscription type for book and stats updates on the markets WebSocket.
-const MARKET_DATA: &str = "SUBSCRIPTION_TYPE_MARKET_DATA";
-const TRADES: &str = "SUBSCRIPTION_TYPE_TRADE";
+const MARKET_DATA: &str = UsSubscription::MARKET_DATA;
+const TRADES: &str = UsSubscription::TRADE;
 const SUBSCRIPTION_TYPES: [(&str, &str); 2] = [("md", MARKET_DATA), ("trade", TRADES)];
 /// The venue's rejection of a subscription on a connection that already holds its limit.
 const CAP_REJECTION: &str = "max subscriptions";

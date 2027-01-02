@@ -38,7 +38,7 @@ pub mod gamma;
 pub mod rebates;
 #[cfg(feature = "clob")]
 pub mod retry;
-#[cfg(feature = "us")]
+#[cfg(feature = "us-rest")]
 pub mod us;
 #[cfg(feature = "watch")]
 pub mod watch;

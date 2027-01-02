@@ -56,6 +56,19 @@ pub struct UsSubscription {
     pub market_slugs: Vec<String>,
 }
 
+/// Supported subscription types. Private topics use the authenticated
+/// private socket. Subscribe to RFQs without market filters.
+impl UsSubscription {
+    pub const ORDER: &'static str = "SUBSCRIPTION_TYPE_ORDER";
+    pub const ORDER_SNAPSHOT: &'static str = "SUBSCRIPTION_TYPE_ORDER_SNAPSHOT";
+    pub const POSITION: &'static str = "SUBSCRIPTION_TYPE_POSITION";
+    pub const ACCOUNT_BALANCE: &'static str = "SUBSCRIPTION_TYPE_ACCOUNT_BALANCE";
+    pub const RFQ: &'static str = "SUBSCRIPTION_TYPE_RFQ";
+    pub const MARKET_DATA: &'static str = "SUBSCRIPTION_TYPE_MARKET_DATA";
+    pub const MARKET_DATA_LITE: &'static str = "SUBSCRIPTION_TYPE_MARKET_DATA_LITE";
+    pub const TRADE: &'static str = "SUBSCRIPTION_TYPE_TRADE";
+}
+
 /// An event from the WebSocket. Frames keep their raw text, so the node can capture them.
 // `Execution` holds a full order. Boxing it would change the frozen public API.
 #[allow(clippy::large_enum_variant)]
@@ -105,6 +118,28 @@ pub enum UsWsEvent {
 }
 
 impl UsWsEvent {
+    /// Decode a lightweight market quote on demand. It has no full depth.
+    #[must_use]
+    pub fn market_data_lite(&self) -> Option<Value> {
+        self.payload("marketDataLite")
+    }
+
+    /// Return the private RFQ event envelope, including anonymous prints.
+    /// Even a quote execution needs separate order confirmation.
+    #[must_use]
+    pub fn rfq_event(&self) -> Option<Value> {
+        self.payload("rfqEvent")
+    }
+
+    fn payload(&self, field: &str) -> Option<Value> {
+        let Self::Other { raw } = self else {
+            return None;
+        };
+        let mut frame: Value = serde_json::from_str(raw).ok()?;
+        let body = frame.get_mut(field)?;
+        body.is_object().then(|| body.take())
+    }
+
     /// Wake a private-account reader after a complete snapshot or an update.
     /// A wake carries no authority to release funds, book a fill or grade a market.
     /// Balance messages retain their original `Other` representation for callers
@@ -215,10 +250,10 @@ impl UsWs {
     /// when the account has no open orders. Replays use the same request IDs.
     pub fn subscribe_account(&self) {
         for (request_id, subscription_type) in [
-            ("orders", "SUBSCRIPTION_TYPE_ORDER"),
-            ("orders-snapshot", "SUBSCRIPTION_TYPE_ORDER_SNAPSHOT"),
-            ("positions", "SUBSCRIPTION_TYPE_POSITION"),
-            ("balances", "SUBSCRIPTION_TYPE_ACCOUNT_BALANCE"),
+            ("orders", UsSubscription::ORDER),
+            ("orders-snapshot", UsSubscription::ORDER_SNAPSHOT),
+            ("positions", UsSubscription::POSITION),
+            ("balances", UsSubscription::ACCOUNT_BALANCE),
         ] {
             self.subscribe(UsSubscription {
                 request_id: request_id.to_owned(),

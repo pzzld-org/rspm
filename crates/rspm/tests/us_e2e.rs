@@ -447,6 +447,51 @@ fn create_request(
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn position_inventory_rejects_partial_and_inconsistent_pages() {
+    let (base, log) = serve_http(|request| {
+        let body = match request.target.as_str() {
+            "/v1/portfolio/positions" => json!({"eof":false,"nextCursor":"a+1","positions":{"first":{"netPositionDecimal":"1.5000"}}}),
+            "/v1/portfolio/positions?cursor=a%2B1" => json!({"eof":true,"positions":{"second":{"netPositionDecimal":"-0.125"}}}),
+            _ => return Reply::json(400, json!({})),
+        };
+        Reply::json(200,body)
+    }).await;
+    let client = UsClient::authenticated(signer()).with_bases(base.clone(), base);
+    let positions = client.all_positions(None, 2).await.unwrap();
+    assert_eq!(
+        positions["second"].net_position_decimal,
+        Decimal::new(-125, 3)
+    );
+    assert_eq!(positions["first"].net_position_decimal, Decimal::new(15, 1));
+    assert!(matches!(
+        client.all_positions(None, 1).await,
+        Err(Error::InvalidParam(_))
+    ));
+    assert_eq!(requests(&log).len(), 3);
+
+    for last in [
+        json!({"eof":false}),
+        json!({"eof":false,"nextCursor":"a"}),
+        json!({"eof":true,"positions":{"first":{"netPositionDecimal":"2"}}}),
+    ] {
+        let (base,log) = serve_http(move |request| {
+            let body = if request.target.contains("cursor=") {
+                last.clone()
+            } else {
+                json!({"eof":false,"nextCursor":"a","positions":{"first":{"netPositionDecimal":"1"}}})
+            };
+            Reply::json(200,body)
+        }).await;
+        let client = UsClient::authenticated(signer()).with_bases(base.clone(), base);
+        assert!(matches!(
+            client.all_positions(None, 4).await,
+            Err(Error::InvalidParam(_))
+        ));
+        assert_eq!(requests(&log).len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn rest_requests_are_signed_over_path_and_match_the_wire_shape() {
     let (base, log) = serve_http(|request| {
         match (request.method.as_str(), request.path()) {
@@ -1055,6 +1100,67 @@ async fn ws_upgrade_is_signed_subscribe_round_trips_and_events_decode() {
     assert_eq!(handshake.access_key, KEY_ID);
     assert!(handshake.timestamp.parse::<u64>().is_ok());
     assert!(!handshake.signature.is_empty());
+}
+
+#[tokio::test]
+async fn optional_rfq_and_lite_topics_keep_distinct_signed_routes_and_raw_frames() {
+    for (channel, path, topic, filter, payload) in [
+        (
+            UsWsChannel::Private,
+            "/v1/ws/private",
+            UsSubscription::RFQ,
+            vec![],
+            json!({"rfqEvent":{"quoteExecuted":{"rfqId":"rfq1"}}}),
+        ),
+        (
+            UsWsChannel::Markets,
+            "/v1/ws/markets",
+            UsSubscription::MARKET_DATA_LITE,
+            vec![MARKET_SLUG.to_owned()],
+            json!({"marketDataLite":{"marketSlug":MARKET_SLUG,"bestBid":{"value":"0.54","currency":"USD"}}}),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let wire = payload.to_string();
+        let response = wire.clone();
+        let public_key = signer().public_key();
+        let server = tokio::spawn(async move {
+            let (mut socket, handshake) = accept_signed(&listener, public_key).await;
+            assert_eq!(handshake.path, path);
+            let request = next_text(&mut socket).await;
+            let mut expected =
+                json!({"requestId":"topic","subscriptionType":"SUBSCRIPTION_TYPE_RFQ"});
+            if channel == UsWsChannel::Markets {
+                expected["subscriptionType"] = json!("SUBSCRIPTION_TYPE_MARKET_DATA_LITE");
+                expected["marketSlugs"] = json!([MARKET_SLUG]);
+            }
+            assert_eq!(request, json!({"subscribe":expected}));
+            socket.send(Message::text(response)).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let client = UsClient::authenticated(signer()).with_bases(base_url(addr), base_url(addr));
+        let (ws, mut events) = UsWs::spawn(&client, channel, Duration::from_secs(5)).unwrap();
+        ws.subscribe(UsSubscription {
+            request_id: "topic".into(),
+            subscription_type: topic,
+            market_slugs: filter,
+        });
+        assert!(matches!(
+            next_event(&mut events).await,
+            UsWsEvent::Connected { .. }
+        ));
+        let event = next_event(&mut events).await;
+        assert_eq!(event.rfq_event().as_ref(), payload.get("rfqEvent"));
+        assert_eq!(
+            event.market_data_lite().as_ref(),
+            payload.get("marketDataLite")
+        );
+        assert!(!event.is_account_activity());
+        assert!(matches!(event, UsWsEvent::Other { raw } if raw == wire));
+        ws.shutdown().await;
+        server.await.unwrap();
+    }
 }
 
 async fn account_subscriptions(socket: &mut WebSocketStream<TcpStream>) {
@@ -1752,4 +1858,138 @@ async fn data_plane_discovers_subscribes_books_and_resubscribes_after_a_rejectio
     })
     .await
     .expect("the channel closes once the plane is dropped");
+}
+
+/// Exercise the public and signed surfaces against different loopback servers.
+/// Neither server forwards requests. Every signed path is checked on the wire.
+#[tokio::test]
+async fn retail_routes_preserve_origins_methods_and_signed_paths() {
+    let (gateway, public) = serve_http(|r| {
+        if r.path() == "/v1/market/id/market-1" {
+            Reply::json_str(200, MARKET_FIXTURE)
+        } else {
+            Reply::json(200, json!({"next":"more"}))
+        }
+    })
+    .await;
+    let (api, private) = serve_http(|_| Reply::json(200, json!({"orderId":"wire-id"}))).await;
+    let client = UsClient::authenticated(signer()).with_bases(api.clone(), gateway.clone());
+    client.market_by_id("market-1").await.unwrap();
+    let query = [("limit", "2".to_string())];
+    assert_eq!(client.events(&query).await.unwrap()["next"], "more");
+    client.event_by_slug("a/b").await.unwrap();
+    client.event_by_id("e").await.unwrap();
+    client.partner_event("partner", "external").await.unwrap();
+    client.market_bbo("m").await.unwrap();
+    let fidelity = std::num::NonZeroU32::new(1).unwrap();
+    client.price_history("A B", fidelity, &[]).await.unwrap();
+    assert!(
+        client
+            .price_history("A B", fidelity, &[("symbol", "other".into())])
+            .await
+            .is_err()
+    );
+    let sent = requests(&public);
+    assert!(sent.iter().all(|r| r.method == "GET"
+        && r.header("x-pm-access-key").is_none()
+        && r.header("x-pm-signature").is_none()));
+    assert_eq!(
+        sent.iter().map(|r| r.target.as_str()).collect::<Vec<_>>(),
+        [
+            "/v1/market/id/market-1",
+            "/v1/events?limit=2",
+            "/v1/events/slug/a%2Fb",
+            "/v1/events/e",
+            "/v1/partners/partner/events/external",
+            "/v1/markets/m/bbo",
+            "/v1/price-history?symbol=A+B&fidelity=1"
+        ]
+    );
+
+    let body = json!({"marketSlug":"test","price":"0.40","quantity":"1","side":"SIDE_BUY"});
+    let batched = json!({"orders":[body.clone()]});
+    let anonymous = UsClient::public().with_bases(api, gateway);
+    assert!(anonymous.create_order_v2(&body).await.is_err());
+    assert!(client.cancel_open_orders(&[]).await.is_err());
+    assert!(client.cancel_open_orders(&[" "]).await.is_err());
+    assert!(client.modify_order("..", &body).await.is_err());
+    assert!(client.cancel_orders(&Value::Null).await.is_err());
+    assert!(requests(&private).is_empty());
+
+    client
+        .open_orders_v2(&[("slugs", "a".into()), ("slugs", "b".into())])
+        .await
+        .unwrap();
+    client.order_v2("id").await.unwrap();
+    assert_eq!(
+        client.create_order_v2(&body).await.unwrap()["orderId"],
+        "wire-id"
+    );
+    client.modify_order_v2("id", &body).await.unwrap();
+    client.modify_order("id", &body).await.unwrap();
+    client.close_position(&body).await.unwrap();
+    client.cancel_open_orders(&["a"]).await.unwrap();
+    client.cancel_all_open_orders().await.unwrap();
+    client.create_orders(&batched).await.unwrap();
+    client.cancel_orders(&batched).await.unwrap();
+    client.modify_orders(&batched).await.unwrap();
+    client.rfqs(&query).await.unwrap();
+    client.create_rfq(&body).await.unwrap();
+    client.quotes(&query).await.unwrap();
+    client.create_quote(&body).await.unwrap();
+    client.rfq_trades(&query).await.unwrap();
+    client.rfq_user_id().await.unwrap();
+    client.delete_rfq("r").await.unwrap();
+    client.delete_quote("r", "q").await.unwrap();
+    client
+        .accept_quote("r", "q", &json!({"acceptedSide":"yes"}))
+        .await
+        .unwrap();
+    client.confirm_quote("r", "q", &json!({})).await.unwrap();
+    let sent = requests(&private);
+    let key = signer().public_key();
+    let paths = sent
+        .iter()
+        .map(|r| {
+            assert!(signed_by(
+                &key,
+                r.header("x-pm-timestamp").unwrap(),
+                r.header("x-pm-signature").unwrap(),
+                &r.method,
+                r.path()
+            ));
+            format!("{} {}", r.method, r.target)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "GET /v2/orders/open?slugs=a&slugs=b",
+            "GET /v2/order/id",
+            "POST /v2/orders",
+            "POST /v2/order/id/modify",
+            "POST /v1/order/id/modify",
+            "POST /v1/order/close-position",
+            "POST /v1/orders/open/cancel",
+            "POST /v1/orders/open/cancel",
+            "POST /v1/orders/batched",
+            "POST /v1/orders/batched/cancel",
+            "POST /v1/orders/batched/modify",
+            "GET /v1/rfqs?limit=2",
+            "POST /v1/rfqs",
+            "GET /v1/rfqs/quotes?limit=2",
+            "POST /v1/rfqs/quotes",
+            "GET /v1/rfqs/trades?limit=2",
+            "GET /v1/rfqs/user-id",
+            "DELETE /v1/rfqs/r",
+            "DELETE /v1/rfqs/r/quotes/q",
+            "PUT /v1/rfqs/r/quotes/q/accept",
+            "PUT /v1/rfqs/r/quotes/q/confirm"
+        ]
+    );
+    assert_eq!(sent[2].json(), body);
+    assert_eq!(sent[6].json(), json!({"slugs":["a"]}));
+    assert_eq!(sent[7].json(), json!({}));
+    assert_eq!(sent[8].json(), batched);
+    assert!(sent[18].body.is_empty());
 }

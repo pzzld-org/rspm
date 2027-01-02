@@ -10,6 +10,13 @@
 //!
 //! [`UsPlane`] is the data plane: market discovery, the markets WebSocket subscriptions and the
 //! strike reads, on the venue's window clock.
+//!
+//! Call [`UsWs::subscribe_account`] once on a private socket. Every reconnect
+//! restores the orders, explicit open-order snapshot, positions and balances
+//! subscriptions. [`UsWsEvent::is_account_activity`] and [`UsMarketData::is_terminal`]
+//! can wake a reader with unfinished business. Keep processing executions by
+//! identity and reconcile gaps on disconnect. Confirm the actual payout through
+//! [`UsClient::settlement`] for the matching market before booking a result.
 
 mod book;
 mod client;

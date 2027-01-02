@@ -78,7 +78,7 @@ impl MarketSnapshot {
 
     /// Returns `true` when the market spread is below the liquidity threshold.
     ///
-    /// Markets with spreads above [`LIQUIDITY_SPREAD_THRESHOLD`](Self::LIQUIDITY_SPREAD_THRESHOLD) are considered
+    /// Markets with spreads above `LIQUIDITY_SPREAD_THRESHOLD` are considered
     /// illiquid and should not be traded.
     pub fn is_liquid(&self) -> bool {
         self.spread() < Self::LIQUIDITY_SPREAD_THRESHOLD

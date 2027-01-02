@@ -27,7 +27,7 @@ pub enum Error {
     /// known, is the wait hint recovered from the response; `None` when the
     /// vendored `polymarket_client_sdk_v2` error surface did not expose one
     /// (it does not forward response headers - see
-    /// [`crate::retry::classify_clob_error`]'s doc for the full limitation and
+    /// `crate::retry::classify_clob_error` (with `clob`) for the full limitation and
     /// the body-embedded-hint fallback).
     #[error("rate limited by CLOB (retry_after={retry_after:?})")]
     RateLimited {

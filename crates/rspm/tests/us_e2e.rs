@@ -1057,6 +1057,27 @@ async fn ws_upgrade_is_signed_subscribe_round_trips_and_events_decode() {
     assert!(!handshake.signature.is_empty());
 }
 
+async fn account_subscriptions(socket: &mut WebSocketStream<TcpStream>) {
+    let mut subscriptions = Vec::new();
+    for _ in 0..4 {
+        subscriptions.push(next_text(socket).await);
+    }
+    // A reconnect replays the registry by ID, independent of enqueue order.
+    for (id, kind) in [
+        ("orders", "SUBSCRIPTION_TYPE_ORDER"),
+        ("orders-snapshot", "SUBSCRIPTION_TYPE_ORDER_SNAPSHOT"),
+        ("positions", "SUBSCRIPTION_TYPE_POSITION"),
+        ("balances", "SUBSCRIPTION_TYPE_ACCOUNT_BALANCE"),
+    ] {
+        assert!(
+            subscriptions.contains(&json!({
+                "subscribe": {"requestId": id, "subscriptionType": kind}
+            })),
+            "missing account subscription {id}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn ws_reconnects_after_drop_with_fresh_signature_and_replays_subscription() {
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -1065,27 +1086,40 @@ async fn ws_reconnects_after_drop_with_fresh_signature_and_replays_subscription(
     let addr = listener.local_addr().expect("local address");
     let public_key = signer().public_key();
     let server = tokio::spawn(async move {
-        // Connection 1 sends the subscribe frame and then drops without a close.
         let (mut first, first_handshake) = accept_signed(&listener, public_key).await;
-        let first_subscribe = next_text(&mut first).await;
+        account_subscriptions(&mut first).await;
         drop(first);
-
-        // Connection 2 must carry a fresh signature and the same subscription.
         let (mut second, second_handshake) = accept_signed(&listener, public_key).await;
-        let replayed = next_text(&mut second).await;
-        second
-            .send(Message::text(snapshot_frame().to_string()))
-            .await
-            .expect("snapshot");
+        account_subscriptions(&mut second).await;
+        for frame in [
+            snapshot_frame(),
+            json!({"positionSubscription": {"afterPosition":{"netPositionDecimal":"0.0000"}}}),
+            json!({"accountBalancesSnapshot":{"balances":[{"currency":"USD","currentBalance":32.5,"buyingPower":31.5}]}}),
+            json!({"accountBalancesUpdate":{"balanceChange":{"afterBalance":{"currency":"USD","currentBalance":33.5,"buyingPower":32.5}}}}),
+            json!({"orderSubscriptionUpdate":{"execution":execution_json()}}),
+            json!({"heartbeat":{}}),
+            json!({"accountBalancesUpdate":null}),
+            json!({"accountBalancesUpdate":{"balanceChange":{}}}),
+            json!({"accountBalancesSnapshot":{"balances":null}}),
+            json!({"error":"refused", "requestId":"balances", "accountBalancesSnapshot":{"balances":[]}}),
+            json!({"marketData":{"marketSlug":MARKET_SLUG, "state":"MARKET_STATE_EXPIRED"}}),
+            json!({"marketData":{"marketSlug":MARKET_SLUG, "state":"MARKET_STATE_TERMINATED"}}),
+            json!({"marketData":{"marketSlug":MARKET_SLUG, "state":"MARKET_STATE_HALTED"}}),
+            json!({"marketData":{"marketSlug":MARKET_SLUG, "state":"MARKET_STATE_OPEN"}}),
+        ] {
+            second
+                .send(Message::text(frame.to_string()))
+                .await
+                .expect("account frame");
+        }
         while let Some(Ok(_)) = second.next().await {}
-        (first_handshake, first_subscribe, second_handshake, replayed)
+        (first_handshake, second_handshake)
     });
 
     let client = UsClient::authenticated(signer()).with_bases(base_url(addr), base_url(addr));
     let (ws, mut events) =
         UsWs::spawn(&client, UsWsChannel::Private, Duration::from_secs(5)).expect("spawn");
-    ws.subscribe(order_subscription());
-
+    ws.subscribe_account();
     assert!(matches!(
         next_event(&mut events).await,
         UsWsEvent::Connected { generation: 1 }
@@ -1098,13 +1132,37 @@ async fn ws_reconnects_after_drop_with_fresh_signature_and_replays_subscription(
         next_event(&mut events).await,
         UsWsEvent::Connected { generation: 2 }
     ));
+    let snapshot = next_event(&mut events).await;
     assert!(matches!(
-        next_event(&mut events).await,
-        UsWsEvent::OrderSnapshot { .. }
+        snapshot,
+        UsWsEvent::OrderSnapshot { eof: true, .. }
     ));
-
+    assert!(snapshot.is_account_activity());
+    for (kind, active) in [
+        ("position", true),
+        ("balance snapshot", true),
+        ("balance update", true),
+        ("execution", true),
+        ("heartbeat", false),
+        ("empty update", false),
+        ("missing after", false),
+        ("empty snapshot", false),
+        ("error", false),
+    ] {
+        let event = next_event(&mut events).await;
+        assert_eq!(event.is_account_activity(), active, "{kind}");
+        if kind == "balance update" {
+            assert!(matches!(event,UsWsEvent::Other { raw } if raw.contains("33.5")));
+        }
+    }
+    for expected in [true, true, false, false] {
+        let UsWsEvent::MarketData { data, .. } = next_event(&mut events).await else {
+            panic!("expected a book");
+        };
+        assert_eq!(data.is_terminal(), expected);
+    }
     ws.shutdown().await;
-    let (first, first_subscribe, second, replayed) = server.await.expect("server task");
+    let (first, second) = server.await.expect("server task");
     let first_ts: u64 = first.timestamp.parse().expect("timestamp");
     let second_ts: u64 = second.timestamp.parse().expect("timestamp");
     assert!(
@@ -1112,11 +1170,6 @@ async fn ws_reconnects_after_drop_with_fresh_signature_and_replays_subscription(
         "reconnect must sign a fresh timestamp"
     );
     assert_ne!(first.signature, second.signature);
-    assert_eq!(first_subscribe, subscribe_frame("order-sub-1"));
-    assert_eq!(
-        replayed, first_subscribe,
-        "subscriptions replay on reconnect"
-    );
 }
 
 #[tokio::test]

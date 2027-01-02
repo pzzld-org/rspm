@@ -104,6 +104,45 @@ pub enum UsWsEvent {
     },
 }
 
+impl UsWsEvent {
+    /// Wake a private-account reader after a complete snapshot or an update.
+    /// A wake carries no authority to release funds, book a fill or grade a market.
+    /// Balance messages retain their original `Other` representation for callers
+    /// that match on every variant. Heartbeats need no second decode.
+    #[must_use]
+    pub fn is_account_activity(&self) -> bool {
+        match self {
+            Self::Execution { .. }
+            | Self::Position { .. }
+            | Self::OrderSnapshot { eof: true, .. } => true,
+            Self::Other { raw } if raw.contains("accountBalances") => {
+                let Ok(frame) = serde_json::from_str::<Value>(raw) else {
+                    return false;
+                };
+                frame
+                    .pointer("/accountBalancesSnapshot/balances")
+                    .is_some_and(Value::is_array)
+                    || frame
+                        .pointer("/accountBalancesUpdate/balanceChange/afterBalance")
+                        .is_some_and(Value::is_object)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl UsMarketData {
+    /// The venue has ended trading. This is a prompt to check for an
+    /// explicit settlement. Pauses and closing auctions can still change.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.state.as_deref(),
+            Some("MARKET_STATE_EXPIRED" | "MARKET_STATE_TERMINATED")
+        )
+    }
+}
+
 enum Command {
     Subscribe(UsSubscription),
     Unsubscribe(String),
@@ -142,6 +181,24 @@ impl UsWs {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(run(Link { signer, url, idle }, command_rx, events));
         Ok((Self { commands, task }, receiver))
+    }
+
+    /// Subscribe on the private socket to the full account, including orders
+    /// placed before a reconnect. The explicit snapshot supplies EOF even
+    /// when the account has no open orders. Replays use the same request IDs.
+    pub fn subscribe_account(&self) {
+        for (request_id, subscription_type) in [
+            ("orders", "SUBSCRIPTION_TYPE_ORDER"),
+            ("orders-snapshot", "SUBSCRIPTION_TYPE_ORDER_SNAPSHOT"),
+            ("positions", "SUBSCRIPTION_TYPE_POSITION"),
+            ("balances", "SUBSCRIPTION_TYPE_ACCOUNT_BALANCE"),
+        ] {
+            self.subscribe(UsSubscription {
+                request_id: request_id.to_owned(),
+                subscription_type,
+                market_slugs: Vec::new(),
+            });
+        }
     }
 
     /// Add a subscription. Sent now if connected, else on the next connection.

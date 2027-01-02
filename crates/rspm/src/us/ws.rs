@@ -115,16 +115,43 @@ impl UsWsEvent {
             Self::Execution { .. }
             | Self::Position { .. }
             | Self::OrderSnapshot { eof: true, .. } => true,
-            Self::Other { raw } if raw.contains("accountBalances") => {
+            Self::Other { raw } if raw.contains("accountBalance") || raw.contains("position") => {
                 let Ok(frame) = serde_json::from_str::<Value>(raw) else {
                     return false;
                 };
-                frame
-                    .pointer("/accountBalancesSnapshot/balances")
-                    .is_some_and(Value::is_array)
-                    || frame
-                        .pointer("/accountBalancesUpdate/balanceChange/afterBalance")
-                        .is_some_and(Value::is_object)
+                if let Some(snapshot) = first(
+                    &frame,
+                    &["positionSubscriptionSnapshot", "positionsSnapshot"],
+                ) {
+                    return snapshot.get("eof").and_then(Value::as_bool) == Some(true);
+                }
+                if let Some(snapshot) = first(
+                    &frame,
+                    &[
+                        "accountBalancesSnapshot",
+                        "accountBalanceSubscriptionSnapshot",
+                    ],
+                ) {
+                    return snapshot.get("balances").is_some_and(Value::is_array)
+                        || snapshot.get("balance").is_some_and(Value::is_number);
+                }
+                let Some(update) = first(
+                    &frame,
+                    &[
+                        "accountBalancesUpdate",
+                        "accountBalanceSubscriptionUpdate",
+                        "accountBalanceUpdate",
+                    ],
+                ) else {
+                    return false;
+                };
+                // A removed balance can have only the before image. Older
+                // responses carry the numeric balance directly, including zero.
+                update.get("balance").is_some_and(Value::is_number)
+                    || update.get("balanceChange").is_some_and(|change| {
+                        first(change, &["afterBalance", "beforeBalance"])
+                            .is_some_and(Value::is_object)
+                    })
             }
             _ => false,
         }

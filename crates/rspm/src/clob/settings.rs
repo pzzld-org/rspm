@@ -179,20 +179,13 @@ fn canonical_polymarket_clob_host(raw: &str) -> bool {
 }
 
 fn authenticated_clob_host_is_safe(raw: &str) -> bool {
-    if canonical_polymarket_clob_host(raw) {
-        return true;
-    }
+    let canonical = canonical_polymarket_clob_host(raw);
     #[cfg(any(test, feature = "test-utils"))]
-    {
-        let Ok(url) = url::Url::parse(raw) else {
-            return false;
-        };
-        url.scheme() == "http" && has_no_ambient_url_data(&url) && loopback_host(&url)
-    }
-    #[cfg(not(any(test, feature = "test-utils")))]
-    {
-        false
-    }
+    let canonical = canonical
+        || url::Url::parse(raw).is_ok_and(|url| {
+            url.scheme() == "http" && has_no_ambient_url_data(&url) && loopback_host(&url)
+        });
+    canonical
 }
 
 pub(crate) fn authenticated_clob_endpoint_is_safe(endpoint: &url::Url) -> bool {
@@ -202,20 +195,13 @@ pub(crate) fn authenticated_clob_endpoint_is_safe(endpoint: &url::Url) -> bool {
             .is_some_and(|host| host == "clob.polymarket.com")
         && endpoint.port().is_none()
         && has_no_ambient_url_data(endpoint);
-    if canonical {
-        return true;
-    }
     #[cfg(any(test, feature = "test-utils"))]
-    {
-        endpoint.scheme() == "http"
+    let canonical = canonical
+        || (endpoint.scheme() == "http"
             && endpoint.port().is_some()
             && has_no_ambient_url_data(endpoint)
-            && loopback_host(endpoint)
-    }
-    #[cfg(not(any(test, feature = "test-utils")))]
-    {
-        false
-    }
+            && loopback_host(endpoint));
+    canonical
 }
 
 fn proxy_url_is_safe(raw: &str) -> bool {

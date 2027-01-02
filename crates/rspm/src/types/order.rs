@@ -50,8 +50,7 @@ impl OrderReq {
 
 /// Lifecycle states for a placed order on any venue.
 ///
-/// Used by [`TradingActor::status`] to report the current state of an order
-/// without the caller needing to parse venue-specific response formats.
+/// Callers can inspect the current order state without parsing the venue response.
 // NOTE: `strum::EnumString` is NOT derived — strum 0.28 generates an explicit
 // `impl TryFrom<&str>` that conflicts with core's blanket impl (E0119).
 // `FromStr` is implemented manually below.

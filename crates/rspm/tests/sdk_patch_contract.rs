@@ -100,16 +100,19 @@ fn readme_pins_the_direct_sdk_patch_topology() {
 }
 
 /// [REGRESSION][EVAL] Publication-disabled RSPM documentation must use only
-/// compatible path-backed dependency examples and make registry absence plain.
+/// compatible source-backed dependency examples and make registry absence plain.
 #[test]
-fn readme_pins_path_only_rspm_consumption() {
-    assert!(README.contains("RSPM is path-only while `publish = false`"));
+fn readme_pins_source_only_rspm_consumption() {
+    assert!(README.contains("RSPM keeps `publish = false`"));
     assert!(
         README.matches(r#"path = "crates/rspm""#).count() >= 2,
         "every standalone dependency example must select the local RSPM crate"
     );
     assert!(
-        README.matches(r#"version = "0.0.0""#).count() >= 2,
+        README
+            .matches(concat!("version = \"", env!("CARGO_PKG_VERSION"), "\""))
+            .count()
+            >= 2,
         "every standalone dependency example must pin the compatible workspace version"
     );
     for forbidden in [

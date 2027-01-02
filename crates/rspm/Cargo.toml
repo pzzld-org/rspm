@@ -1,7 +1,8 @@
 [package]
 build = "build.rs"
-description = "Custom Polymarket utilities and primitives supporting integration into the axiom pipeline"
+description.workspace = true
 name = "rspm"
+# Keep the path-backed initial-response primitive until upstream provides it.
 publish = false
 
 authors.workspace = true
@@ -17,7 +18,7 @@ version.workspace = true
 
 [package.metadata.docs.rs]
 all-features = false
-features = ["default"]
+features = ["default", "us"]
 rustc-args = ["--cfg", "docsrs"]
 version = "v{{version}}"
 
@@ -33,10 +34,21 @@ name = "refresh_balance"
 path = "examples/refresh_balance.rs"
 required-features = ["clob"]
 
+[[example]]
+name = "us_smoke"
+path = "examples/us_smoke.rs"
+required-features = ["us"]
+
 [[test]]
 name = "empty_fee_rate_response"
 path = "tests/empty_fee_rate_response.rs"
 required-features = ["clob", "json"]
+
+# The fake CLOB server listens on loopback, which only test-utils accepts.
+[[test]]
+name = "prepared_order_correlation"
+path = "tests/prepared_order_correlation.rs"
+required-features = ["clob", "test-utils"]
 
 [[test]]
 name = "wallet_address_contract"
@@ -48,6 +60,11 @@ name = "workspace_architecture_contract"
 path = "tests/workspace_architecture_contract.rs"
 required-features = ["alloc"]
 
+[[test]]
+name = "us_e2e"
+path = "tests/us_e2e.rs"
+required-features = ["us", "test-utils"]
+
 [dependencies]
 # error
 anyhow = { workspace = true }
@@ -58,6 +75,8 @@ config = { optional = true, workspace = true }
 reqwest = { optional = true, workspace = true }
 # database
 sqlx = { optional = true, workspace = true }
+# time
+chrono = { optional = true, workspace = true }
 # num
 num-traits = { workspace = true }
 # serialization
@@ -82,6 +101,7 @@ tracing = { optional = true, workspace = true }
 strum = { workspace = true }
 # crypto
 k256 = { workspace = true }
+ring = { optional = true, workspace = true }
 rust_decimal = { workspace = true }
 base64 = { optional = true, workspace = true }
 hmac = { optional = true, workspace = true }
@@ -118,6 +138,7 @@ full = [
   "tracing",
   "uuid",
   "watch",
+  "us",
 ]
 
 # ********* [FF] Flags *********
@@ -161,6 +182,32 @@ multi-thread = [
 native = [
   "multi-thread",
   "tokio?/full",
+]
+
+# Preserve the existing combined flag. REST consumers can omit the socket runtime.
+us = ["us-ws"]
+
+us-rest = [
+  "std",
+  "async",
+  "json",
+  "base64",
+  "url",
+  "dep:chrono",
+  "chrono?/alloc",
+  "dep:ring",
+]
+
+us-ws = [
+  "us-rest",
+  "dep:tokio-tungstenite",
+  "tokio?/net",
+  "tokio?/rt",
+  "tokio?/sync",
+  "tokio?/time",
+  "tokio?/macros",
+  "tokio-tungstenite?/connect",
+  "tokio-tungstenite?/rustls-tls-native-roots",
 ]
 
 watch = [

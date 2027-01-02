@@ -21,25 +21,32 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   release:
     name: Patch release pipeline
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       discussions: write
       issues: write
       pull-requests: write
+    outputs:
+      proceed: ${{ steps.detect.outputs.proceed }}
+      release_sha: ${{ steps.ver.outputs.release_sha }}
+      release_tag: ${{ steps.ver.outputs.tag }}
+      release_version: ${{ steps.ver.outputs.current }}
     steps:
-      - name: Checkout main with full history + tags
-        # Pinned to v4 (stable header-based credential helper). `token:` +
-        # `persist-credentials: true` ensure the later `git push` steps are
-        # authenticated regardless of checkout's internal plumbing.
+      - name: Check out the triggering main commit with full history and tags
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
-          ref: main
+          ref: ${{ github.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           persist-credentials: true
 
@@ -56,6 +63,7 @@ jobs:
         # interpolated into a command.
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           SUBJECT=$(git log -1 --format=%s HEAD)
           if [[ "$SUBJECT" =~ ^(release:[[:space:]]+)?v([0-9]+\.[0-9]+\.[0-9]+)([[:space:]:]|$) ]]; then
             SUBJECT_VER="${BASH_REMATCH[2]}"
@@ -84,15 +92,17 @@ jobs:
         run: |
           set -euo pipefail
           CURRENT=$(awk '/^\[workspace\.package\]/{f=1} f && /^version[[:space:]]*=/{match($0, /"([^"]+)"/, a); print a[1]; exit}' Cargo.toml)
+          RELEASE_SHA=$(git rev-parse --verify 'HEAD^{commit}')
           IFS=. read -r X Y Z <<<"$CURRENT"
 
-          if   [ "$Z" -lt 9 ]; then NX=$X;        NY=$Y;        NZ=$((Z+1)); SHIFT=patch
+          if   [ "$Z" -lt 9 ]; then NX=$X;        NY=$Y;        NZ=$((Z+1)); SHIFT='patch'
           elif [ "$Y" -lt 9 ]; then NX=$X;        NY=$((Y+1)); NZ=0;        SHIFT=minor
           else                      NX=$((X+1)); NY=0;         NZ=0;        SHIFT=major
           fi
           NEXT="${NX}.${NY}.${NZ}"
 
           {
+            echo "release_sha=$RELEASE_SHA"
             echo "current=$CURRENT"
             echo "next=$NEXT"
             echo "shift=$SHIFT"
@@ -164,7 +174,7 @@ jobs:
             echo "Release $TAG already exists; skipping create."
           else
             # Added --discussion-category flag below
-            gh release create "$TAG" --target main --title "$TAG" --notes-file "$NOTES" --discussion-category "Announcements"
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$NOTES" --discussion-category "Announcements"
           fi
 
       - name: Create GitHub Release (auto-generated notes)
@@ -180,7 +190,7 @@ jobs:
             echo "Release $TAG already exists; skipping create."
           else
             # Added --discussion-category flag below
-            gh release create "$TAG" --target main --title "$TAG" --generate-notes --discussion-category "Announcements"
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --discussion-category "Announcements"
           fi
 
       # ─── Next patch: cut branch + bump all version refs ─────────────────────
@@ -197,20 +207,23 @@ jobs:
             git fetch origin "$PATCH"
             git checkout -B "$PATCH" "origin/$PATCH"
           else
-            git checkout -b "$PATCH" main
+            git checkout -b "$PATCH" "$GITHUB_SHA"
           fi
 
-          # ── Rust: bump [workspace.package] version + all inline axiom-* dep pins ──
+          # ── Rust: bump [workspace.package] version + this workspace's own crate pins ──
           # Two targeted sed expressions:
           #   1. exact-line match catches `version = "X.Y.Z"` in [workspace.package]
-          #   2. axiom-line match catches `axiom-foo = { ..., version = "X.Y.Z" }`
+          #   2. path-line match catches `foo = { ..., path = "crates/foo", version = "X.Y.Z" }`
+          #      in [workspace.dependencies]: this workspace's member crates only (patches/ is vendored)
           if [ -f Cargo.toml ]; then
             sed -i.bak \
               -e "s/^version = \"${CURRENT}\"$/version = \"${NEXT}\"/" \
-              -e "/axiom/s/version = \"${CURRENT}\"/version = \"${NEXT}\"/" \
+              -e "/path = \"crates\//s/version = \"${CURRENT}\"/version = \"${NEXT}\"/" \
               Cargo.toml
             rm -f Cargo.toml.bak
-            echo "  bumped Cargo.toml"
+            # Members inherit version.workspace, so their Cargo.lock entries move too; --locked jobs need them.
+            cargo update --workspace
+            echo "  bumped Cargo.toml and Cargo.lock"
           fi
 
           # ── Nix: bump version in flake.nix and default.nix ──
@@ -262,9 +275,9 @@ jobs:
         run: |
           set -euo pipefail
           # Stage only the files the bump step explicitly modified — never `git add -A`.
-          # .artifacts/, lock files, and unrelated tracked/untracked files must not ride
-          # this commit.
-          git add Cargo.toml
+          # .artifacts/, other lock files, and unrelated tracked/untracked files must not ride
+          # this commit. Cargo.lock carries only the workspace members' new version.
+          git add Cargo.toml Cargo.lock
           for f in flake.nix default.nix README.md; do
             [ -f "$f" ] && git add "$f" || true
           done
@@ -367,3 +380,22 @@ jobs:
           else
             echo "Milestone $OLD not found; nothing to roll."
           fi
+
+  # This job starts after the release job completes. It carries the release
+  # job's exact SHA, tag, and version so branch/version mutations cannot alter
+  # the publication checkout.
+  publish:
+    name: Publish exact release packages
+    needs: release
+    if: >-
+      needs.release.result == 'success' &&
+      needs.release.outputs.proceed == 'true'
+    permissions:
+      contents: read
+      deployments: write
+    uses: ./.github/workflows/cargo-publish.yml
+    with:
+      release_sha: ${{ needs.release.outputs.release_sha }}
+      release_tag: ${{ needs.release.outputs.release_tag }}
+      release_version: ${{ needs.release.outputs.release_version }}
+    secrets: inherit

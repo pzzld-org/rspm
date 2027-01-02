@@ -1,12 +1,42 @@
 # rspm
 
-[![GitHub License](https://img.shields.io/github/license/FL03/rspm?style=for-the-badge&logo=github)](LICENSE)
+[![GitHub License](https://img.shields.io/github/license/pzzld-org/rspm?style=for-the-badge&logo=github)](LICENSE)
 
 ***
 
 _**Warning: The library is currently in the early stages of development and is not yet ready for production use.**_
 
-`rspm` is a Rust native Polymarket client supporting realtime streams, secure trading, and more.
+`rspm` is an unofficial Rust SDK for Polymarket and Polymarket US.
+
+## Polymarket US
+
+Use `default-features = false` for a US-only client.
+
+| Cargo feature | API |
+| --- | --- |
+| `us-rest` | Gateway data and signed requests through `rspm::us::UsClient` |
+| `us-ws` | REST plus authenticated private and market streams and `UsPlane` |
+| `us` | Backwards-compatible alias for `us-ws` |
+| `full` | Both US transports and the full non-US feature set |
+
+The REST client has typed market, order, balance, position and settlement methods.
+Additional retail routes for events, price history, best quotes, batch orders,
+v2 orders and RFQs expose the venue's JSON envelopes. See the
+[US API reference](https://docs.polymarket.us/llms.txt) for their wire fields.
+For a complete retail position map, call `all_positions` with a page budget.
+A truncated or inconsistent inventory returns an error.
+Use `cancel_all_open_orders` for an explicit account-wide cancellation.
+The retail client does not send account credentials to the public gateway.
+
+Use `UsWs::subscribe_account()` on a private connection to follow orders, positions and balances. A reconnect replays all four subscriptions, including the open-order snapshot. Deduplicate executions by identity. A portfolio change can trigger a fresh read. Only a matching explicit venue settlement establishes the payout.
+
+For the optional RFQ feed, pass `UsSubscription::RFQ` with no market filters
+to the private socket. For prices without full depth, pass
+`UsSubscription::MARKET_DATA_LITE` and the market slugs to the markets socket.
+Use `event.rfq_event()` and `event.market_data_lite()` for the JSON payloads.
+Both retain the original frame for callers that record the wire protocol.
+
+Keep `test-utils` confined to isolated fixtures. It enables endpoint overrides for signed transport tests.
 
 ## Features
 
@@ -32,20 +62,19 @@ umbrella migration.
 plus 40 ASCII hexadecimal digits, normalizes hexadecimal casing, and applies
 that same validation during deserialization.
 
-RSPM is path-only while `publish = false`. From a workspace clone, consumers
-that need only deterministic market primitives can use:
+A workspace clone can consume just the deterministic market primitives.
 
 ```toml
 [dependencies.rspm]
 default-features = false
 features = ["alloc", "std"]
 path = "crates/rspm"
-version = "0.0.0"
+version = "0.0.2"
 ```
 
 A downstream workspace must adjust `path` relative to the `Cargo.toml` that
 declares the dependency, for example `../clients/rspm/crates/rspm` when that is
-where its checkout lives. The compatible `version` pin remains `0.0.0`.
+where its checkout lives. The compatible `version` pin remains `0.0.2`.
 
 ### Native API and temporary SDK compatibility export
 
@@ -113,85 +142,35 @@ Add the path-backed crate to your `Cargo.toml` from a workspace clone:
 [dependencies.rspm]
 features = []
 path = "crates/rspm"
-version = "0.0.0"
+version = "0.0.2"
 ```
 
 For a separate checkout, change `path` to the relative location of
-`clients/rspm/crates/rspm` from the consuming manifest. RSPM is not a registry
-dependency while publication remains disabled.
+`clients/rspm/crates/rspm` from the consuming manifest. A Cargo Git dependency
+can also pin the complete source tree by revision. RSPM keeps `publish = false`
+because its initial order response depends on the vendored SDK patch below.
+A registry package would lose that dependency.
 
-### Examples
-
-#### _Example #1:_ Basic Usage
+With `default-features = false` and `features = ["us-rest"]`, you can
+round-trip a market-side identifier locally.
 
 ```rust
-    extern crate rspm;
+use rspm::us::{UsOutcome, parse_us_token_id, us_token_id};
 
-    fn main() -> anyhow::Result<()> {
-
-        Ok(())
-    }
-
+let token = us_token_id(UsOutcome::Yes, "example");
+assert_eq!(parse_us_token_id(&token), Some((UsOutcome::Yes, "example")));
 ```
 
-## Getting Started
+## Getting started
 
-### Prerequisites
-
-Ensure you have the latest version of Rust installed. You can install Rust using [rustup](https://rustup.rs/).
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-After installation, I always recommend ensuring that rustup is updated to the latest version:
+Use the pinned Nix shell or a stable Rust compiler that meets the workspace
+`rust-version`. Keep test endpoint overrides out of application builds.
 
 ```bash
-rustup update
-```
-
-And to add the latest nightly toolchain, which is often useful for development:
-
-```bash
-rustup toolchain install nightly
-```
-
-Additionally, you may wish to install the `cargo-binstall` utility to streamline the installation of Rust binaries:
-
-```bash
-cargo install cargo-binstall
-```
-
-If necessary, add the `wasm32-*` target(s) if you plan to compile for WebAssembly:
-
-```bash
-rustup target add wasm32-unknown-unknown wasm32-p1 wasm32-p2
-```
-
-### Building from the source
-
-Start by cloning the repository
-
-```bash
-git clone https://github.com/FL03/rspm.git -b main --depth 1
-```
-
-Then, navigate to the project directory:
-
-```bash
+git clone https://github.com/pzzld-org/rspm.git
 cd rspm
-```
-
-Once you're in the project directory, you can build the project using `cargo`:
-
-```bash
-cargo build --workspace --release --all-features
-```
-
-Or, if you want to run the tests, you can use:
-
-```bash
-cargo test --workspace --release --all-features
+nix develop -c cargo build --locked --workspace --features full
+nix develop -c cargo test --locked --workspace --features full,test-utils
 ```
 
 ### Upstream SDK patch
@@ -210,6 +189,32 @@ table. See `patches/polymarket_client_sdk_v2/AXIOM_PATCH.md` for provenance and
 removal criteria.
 
 ## Contributing
+
+### Gates
+
+Run the US feature checks in the pinned stable Rust shell. The flake also
+builds the US library and runs the local transport tests without venue access.
+
+```bash
+nix develop -c actionlint
+nix develop -c cargo check --locked -p rspm --no-default-features --features us-rest
+nix develop -c cargo test --locked -p rspm --no-default-features --features us,test-utils --lib --test us_e2e
+nix flake check
+```
+
+Formatting, clippy, tests, doctests and the build run locally with
+[Dagger](https://docs.dagger.io/install), from the shared `pzzld-org/dagger`
+rust module that `dagger.toml` installs. They run over the default features and
+`full,test-utils`. The module repository is private, so running them needs read
+access to pzzld-org:
+
+```bash
+dagger check -j 1
+```
+
+`git config core.hooksPath .githooks` makes `.githooks/pre-push` run them before
+every push. Pull requests no longer run them on GitHub Actions (pzzld-org/root
+`CI.md`).
 
 ### Rust test placement
 

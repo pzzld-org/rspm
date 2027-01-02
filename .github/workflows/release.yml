@@ -27,6 +27,7 @@ permissions:
 jobs:
   release:
     name: Patch release pipeline
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -40,15 +41,12 @@ jobs:
       release_tag: ${{ steps.ver.outputs.tag }}
       release_version: ${{ steps.ver.outputs.current }}
     steps:
-      - name: Checkout main with full history + tags
-        # Pinned to v4 (stable header-based credential helper). `token:` +
-        # `persist-credentials: true` ensure the later `git push` steps are
-        # authenticated regardless of checkout's internal plumbing.
+      - name: Check out the triggering main commit with full history and tags
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
-          ref: main
+          ref: ${{ github.sha }}
           token: ${{ secrets.GITHUB_TOKEN }}
           persist-credentials: true
 
@@ -65,6 +63,7 @@ jobs:
         # interpolated into a command.
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           SUBJECT=$(git log -1 --format=%s HEAD)
           if [[ "$SUBJECT" =~ ^(release:[[:space:]]+)?v([0-9]+\.[0-9]+\.[0-9]+)([[:space:]:]|$) ]]; then
             SUBJECT_VER="${BASH_REMATCH[2]}"
@@ -175,7 +174,7 @@ jobs:
             echo "Release $TAG already exists; skipping create."
           else
             # Added --discussion-category flag below
-            gh release create "$TAG" --target main --title "$TAG" --notes-file "$NOTES" --discussion-category "Announcements"
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$NOTES" --discussion-category "Announcements"
           fi
 
       - name: Create GitHub Release (auto-generated notes)
@@ -191,7 +190,7 @@ jobs:
             echo "Release $TAG already exists; skipping create."
           else
             # Added --discussion-category flag below
-            gh release create "$TAG" --target main --title "$TAG" --generate-notes --discussion-category "Announcements"
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --discussion-category "Announcements"
           fi
 
       # ─── Next patch: cut branch + bump all version refs ─────────────────────
@@ -208,7 +207,7 @@ jobs:
             git fetch origin "$PATCH"
             git checkout -B "$PATCH" "origin/$PATCH"
           else
-            git checkout -b "$PATCH" main
+            git checkout -b "$PATCH" "$GITHUB_SHA"
           fi
 
           # ── Rust: bump [workspace.package] version + this workspace's own crate pins ──

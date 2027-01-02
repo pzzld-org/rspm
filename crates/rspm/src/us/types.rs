@@ -132,7 +132,7 @@ pub struct UsUserPosition {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsPositionsPage {
-    #[serde(default)]
+    /// A missing inventory cannot establish a flat portfolio.
     pub positions: BTreeMap<String, UsUserPosition>,
     pub next_cursor: Option<String>,
     pub eof: Option<bool>,
@@ -182,7 +182,7 @@ impl UsSortOrder {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsActivitiesPage {
-    #[serde(default)]
+    /// Recovery needs an explicit activity list, including when it is empty.
     pub activities: Vec<UsActivity>,
     pub next_cursor: Option<String>,
     pub eof: Option<bool>,

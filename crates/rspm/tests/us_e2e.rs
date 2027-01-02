@@ -451,7 +451,7 @@ async fn position_inventory_rejects_partial_and_inconsistent_pages() {
     let (base, log) = serve_http(|request| {
         let body = match request.target.as_str() {
             "/v1/portfolio/positions" => json!({"eof":false,"nextCursor":"a+1","positions":{"first":{"netPositionDecimal":"1.5000"}}}),
-            "/v1/portfolio/positions?cursor=a%2B1" => json!({"eof":true,"positions":{"second":{"netPositionDecimal":"-0.125"}}}),
+            "/v1/portfolio/positions?cursor=a%2B1" => json!({"eof":true,"nextCursor":"last","positions":{"second":{"netPositionDecimal":"-0.125"}}}),
             _ => return Reply::json(400, json!({})),
         };
         Reply::json(200,body)
@@ -469,9 +469,38 @@ async fn position_inventory_rejects_partial_and_inconsistent_pages() {
     ));
     assert_eq!(requests(&log).len(), 3);
 
+    let (base, _) = serve_http(|_| Reply::json(200, json!({"positions": {}, "eof": true}))).await;
+    let client = UsClient::authenticated(signer()).with_bases(base.clone(), base);
+    assert!(client.all_positions(None, 1).await.unwrap().is_empty());
+
+    // Both portfolio routes must distinguish an empty collection from an absent envelope.
+    let (base, _) = serve_http(|_| Reply::json(200, json!({"eof": true}))).await;
+    let client = UsClient::authenticated(signer()).with_bases(base.clone(), base);
+    assert!(client.activities(&Default::default()).await.is_err());
+    assert!(client.all_positions(None, 1).await.is_err());
+
+    // A successful HTTP response without an inventory cannot complete a prior page.
+    for (status, last) in [(204, ""), (200, "{}"), (200, r#"{"error":"incomplete"}"#)] {
+        let (base, log) = serve_http(move |request| {
+            if request.target.contains("cursor=") {
+                Reply::json_str(status, last)
+            } else {
+                Reply::json(200, json!({"eof":false,"nextCursor":"a","positions":{"first":{"netPositionDecimal":"1"}}}))
+            }
+        }).await;
+        let client = UsClient::authenticated(signer()).with_bases(base.clone(), base);
+        assert!(
+            client.all_positions(None, 2).await.is_err(),
+            "missing page {status} {last:?}"
+        );
+        assert_eq!(requests(&log).len(), 2);
+    }
+
     for last in [
-        json!({"eof":false}),
-        json!({"eof":false,"nextCursor":"a"}),
+        json!({"positions":{},"eof":false}),
+        json!({"positions":{},"eof":false,"nextCursor":"a"}),
+        json!({"positions":{},"eof":true,"nextCursor":"a"}),
+        json!({"positions":{}}),
         json!({"eof":true,"positions":{"first":{"netPositionDecimal":"2"}}}),
     ] {
         let (base,log) = serve_http(move |request| {

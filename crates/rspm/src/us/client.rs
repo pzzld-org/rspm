@@ -161,8 +161,9 @@ impl UsClient {
     }
 
     /// Collect positions through the last page, within the caller's page budget.
-    /// Never report a partial inventory after a cursor cycle, a duplicate slug,
-    /// an explicit nonterminal page without a cursor, or an exhausted budget.
+    /// Each response must contain a positions map. Only an explicit final
+    /// page completes the inventory. A cursor may accompany the final page,
+    /// but a repeated cursor or market slug invalidates the entire read.
     pub async fn all_positions(
         &self,
         market: Option<&str>,
@@ -179,13 +180,13 @@ impl UsClient {
                 }
             }
             let next = page.next_cursor.filter(|s| !s.trim().is_empty());
-            if page.eof == Some(true) || (page.eof.is_none() && next.is_none()) {
+            if next.as_ref().is_some_and(|s| !seen.insert(s.clone())) {
+                return Err(Error::invalid("repeated position cursor"));
+            }
+            if page.eof == Some(true) {
                 return Ok(positions);
             }
-            let next = next
-                .filter(|s| seen.insert(s.clone()))
-                .ok_or_else(|| Error::invalid("missing or repeated position cursor"))?;
-            cursor = Some(next);
+            cursor = Some(next.ok_or_else(|| Error::invalid("missing position cursor"))?);
         }
         Err(Error::invalid("position page budget exhausted"))
     }

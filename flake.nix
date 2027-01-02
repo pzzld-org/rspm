@@ -41,6 +41,11 @@
               "us"
               "test-utils"
             ];
+            # reqwest loads native roots when constructing a client, even for loopback tests.
+            preCheck = ''
+              export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+              test -s "$SSL_CERT_FILE"
+            '';
             cargoTestFlags = [
               "--lib"
               "--test"
